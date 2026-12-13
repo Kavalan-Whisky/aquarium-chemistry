@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>水族氮循環模擬 Aquarium Chemistry｜氨、亞硝酸鹽與硝酸鹽 ODE 模型</title>
+<style>
+:root{--bg:#0a141c;--panel:#12202c;--panel2:#1a2e3e;--ink:#e8f2f8;--mut:#9db4c4;--acc:#4dc3ff;--acc2:#5fd08a;--bad:#ff7a6b;--warn:#ffc94d;--line:#27455c}
+*{box-sizing:border-box}html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;line-height:1.55}
+header{padding:20px 16px 6px;max-width:1180px;margin:0 auto}
+h1{font-size:clamp(22px,4.5vw,34px);margin:0 0 4px}.sub{color:var(--mut);margin:0 0 6px;font-size:15px}
+main{max-width:1180px;margin:0 auto;padding:10px 16px 24px;display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:920px){main{grid-template-columns:minmax(0,1fr) 330px}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+canvas{display:block;width:100%;height:auto;border-radius:10px;background:#0d1a24}
+#chart{aspect-ratio:16/9}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mut);margin-top:8px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 2px}
+button{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:9px 13px;font-size:15px;cursor:pointer;min-height:42px}
+button:hover{border-color:var(--acc)}
+button[aria-pressed="true"]{background:var(--acc);color:#06222f;border-color:var(--acc);font-weight:700}
+label.ctl{display:block;font-size:14px;color:var(--mut);margin:12px 0 2px}
+label.ctl b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);height:32px}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:10px}
+@media(min-width:640px){.stats{grid-template-columns:repeat(4,1fr)}}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+.stat .k{font-size:12px;color:var(--mut)}.stat .v{font-size:19px;font-weight:700;font-variant-numeric:tabular-nums}
+.note{font-size:13px;color:var(--mut)}footer{max-width:1180px;margin:0 auto;padding:0 16px 28px;color:var(--mut);font-size:13px}
+.risk{font-weight:700}.ok{color:var(--acc2)}.caution{color:var(--warn)}.danger{color:var(--bad)}
+</style>
+</head>
+<body>
+<header>
+<h1>🐠 水族氮循環模擬</h1>
+<p class="sub">Aquarium Chemistry — 以常微分方程（ODE）模擬氨（NH₃/NH₄⁺）→ 亞硝酸鹽（NO₂⁻）→ 硝酸鹽（NO₃⁻）的硝化作用：兩群硝化菌（亞硝化菌 Nitrosomonas 類、硝化菌 Nitrospira 類）的生長、魚隻負載、餵食、換水與水草吸收如何共同決定水質曲線。</p>
+</header>
+<main>
+<section class="card">
+<canvas id="chart" width="900" height="506" aria-label="氮循環濃度曲線圖"></canvas>
+<div class="legend"><span style="color:#ff7a6b">— 總氨 NH₃/NH₄⁺</span><span style="color:#ffc94d">— 亞硝酸鹽 NO₂⁻</span><span style="color:#5fd08a">— 硝酸鹽 NO₃⁻（右軸刻度）</span><span>虛線＝約略警戒門檻</span></div>
+<div class="row" role="group" aria-label="情境">
+<button id="scNew" aria-pressed="true">🆕 新缸養水</button>
+<button id="scEstablished" aria-pressed="false">✅ 成熟缸</button>
+<button id="scOverstocked" aria-pressed="false">🐟🐟 過度放養</button>
+<button id="scMissed" aria-pressed="false">⏰ 忘記換水</button>
+</div>
+<p class="note" id="status"></p>
+<div class="stats">
+<div class="stat"><div class="k">氨峰值 (mg/L)</div><div class="v" id="stPeakNH3">—</div></div>
+<div class="stat"><div class="k">亞硝酸鹽峰值 (mg/L)</div><div class="v" id="stPeakNO2">—</div></div>
+<div class="stat"><div class="k">硝化完成約第幾天</div><div class="v" id="stCycle">—</div></div>
+<div class="stat"><div class="k">期末硝酸鹽 (mg/L)</div><div class="v" id="stFinalNO3">—</div></div>
+<div class="stat"><div class="k">游離氨 NH₃ 峰值 (mg/L)</div><div class="v" id="stFreeNH3">—</div></div>
+<div class="stat"><div class="k">風險評估（約略）</div><div class="v risk" id="stRisk">—</div></div>
+<div class="stat"><div class="k">每日氨產生量 (mg/L/天)</div><div class="v" id="stProd">—</div></div>
+<div class="stat"><div class="k">期末菌量（相對）</div><div class="v" id="stBact">—</div></div>
+</div>
+</section>
+<aside class="card">
+<label class="ctl">水量（公升）<b id="vVolume"></b></label>
+<input type="range" id="rngVolume" min="10" max="400" step="5" value="60">
+<label class="ctl">魚隻數量（小型魚約當）<b id="vFish"></b></label>
+<input type="range" id="rngFish" min="0" max="80" step="1" value="10">
+<label class="ctl">每日餵食量（克）<b id="vFeed"></b></label>
+<input type="range" id="rngFeed" min="0" max="5" step="0.1" value="0.5">
+<label class="ctl">水溫（°C）<b id="vTemp"></b></label>
+<input type="range" id="rngTemp" min="15" max="34" step="0.5" value="25">
+<label class="ctl">pH<b id="vPH"></b></label>
+<input type="range" id="rngPH" min="5.5" max="9" step="0.1" value="7.2">
+<label class="ctl">水草吸收強度<b id="vPlants"></b></label>
+<input type="range" id="rngPlants" min="0" max="100" step="5" value="20">
+<label class="ctl">每次換水比例<b id="vWC"></b></label>
+<input type="range" id="rngWC" min="0" max="80" step="5" value="25">
+<label class="ctl">換水間隔（天，61＝不換水）<b id="vWCInt"></b></label>
+<input type="range" id="rngWCInt" min="1" max="61" step="1" value="7">
+<label class="ctl">模擬天數<b id="vDays"></b></label>
+<input type="range" id="rngDays" min="14" max="120" step="1" value="60">
+<p class="note"><b>模型說明（近似）：</b>狀態變量為總氨、亞硝酸鹽、硝酸鹽（mg/L，以氮計約當）與兩群硝化菌生物量。菌的生長為 Monod 型：μ = μ<sub>max</sub>·S/(K+S)，受溫度（Q10≈2）、pH 抑制與濾材承載上限（logistic）調節；消耗速率 q·B·S/(K+S)。氨來源：飼料蛋白質約 45%、含氮約 16%、約七成以氨形式排出，另加魚體基礎代謝；水草以 Michaelis–Menten 型吸收氨與硝酸鹽；換水瞬間稀釋溶解物質。以 RK4 積分（dt=0.05 天）。</p>
+<p class="note"><b>毒性門檻（約略，依物種差異大）：</b>游離氨 NH₃（由 pH 與水溫經 pKa 公式換算）&gt;0.02 mg/L 需注意、&gt;0.05 mg/L 危險；亞硝酸鹽 &gt;0.25 mg/L 注意、&gt;1 mg/L 危險；硝酸鹽 &gt;40 mg/L 建議換水。實際耐受度因魚種、鹽度、溶氧而異。</p>
+</aside>
+</main>
+<footer><p>免責聲明：本模擬為教育用途的簡化模型，參數為文獻量級的近似值，<b>不能取代實際水質檢測</b>。養魚請以試劑／試紙實測氨、亞硝酸鹽與硝酸鹽，並依魚隻狀態調整餵食與換水；新缸養水期間請勿急於放魚。</p></footer>
+<script>
+"use strict";
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+
+/* ---------- parameters & scenarios ---------- */
+const DEFAULTS={volume:60,fish:10,feed:0.5,temp:25,pH:7.2,plants:0.2,
+  wcFraction:0.25,wcInterval:7,days:60,filter:1,seedB1:0.002,seedB2:0.001,
+  initNH3:0,initNO2:0,initNO3:0};
+const SCENARIOS={
+  new:{label:"新缸養水：菌群從極少量開始，氨與亞硝酸鹽依序出現高峰。",
+    params:{...DEFAULTS}},
+  established:{label:"成熟缸：菌群已建立，氨與亞硝酸鹽維持低檔，硝酸鹽靠換水控制。",
+    params:{...DEFAULTS,seedB1:0.6,seedB2:0.6,initNO3:10}},
+  overstocked:{label:"過度放養：魚多、餵食多，菌群承載不足，氨與亞硝酸鹽長期偏高。",
+    params:{...DEFAULTS,fish:45,feed:2.2,seedB1:0.3,seedB2:0.3,plants:0.1}},
+  missed:{label:"忘記換水：成熟缸但兩個月不換水，硝酸鹽持續累積。",
+    params:{...DEFAULTS,seedB1:0.6,seedB2:0.6,initNO3:10,wcInterval:999,feed:0.8,fish:15}}
+};
+/* ammonia production mg/L/day (as N equivalent, approximate) */
+function ammoniaProduction(p){
+  const feedN=p.feed*1000*0.45*0.16*0.7; /* mg N/day from feed */
+  const fishN=p.fish*2;                  /* mg N/day basal metabolism */
+  return (feedN+fishN)/Math.max(1,p.volume);
+}
+function tempFactor(temp){
+  let f=Math.pow(2,(temp-25)/10);            /* Q10 = 2 */
+  f/=1+Math.exp((temp-34)/1.2);              /* heat inhibition */
+  return clamp(f,0.02,2.5);
+}
+function phFactor(pH){return 1/(1+Math.exp(-(pH-6.2)/0.3));}
+/* unionized ammonia fraction from pH & temperature (Emerson et al. pKa) */
+function unionizedFraction(pH,temp){
+  const pKa=0.09018+2729.92/(273.15+temp);
+  return 1/(1+Math.pow(10,pKa-pH));
+}
+
+/* ---------- ODE model ---------- */
+const KIN={mu1:0.9,mu2:0.65,K1:0.4,K2:0.3,q1:5,q2:5,decay:0.04};
+function derivatives(s,p){
+  const [nh3,no2,no3,b1,b2]=s;
+  const tf=tempFactor(p.temp)*phFactor(p.pH);
+  const bmax=1.2*p.filter;
+  const cons1=KIN.q1*b1*Math.max(0,nh3)/(KIN.K1+Math.max(0,nh3))*tf;
+  const cons2=KIN.q2*b2*Math.max(0,no2)/(KIN.K2+Math.max(0,no2))*tf;
+  const plantNH3=p.plants*0.35*Math.max(0,nh3)/(0.2+Math.max(0,nh3));
+  const plantNO3=p.plants*0.9*Math.max(0,no3)/(5+Math.max(0,no3));
+  const grow1=KIN.mu1*tf*Math.max(0,nh3)/(KIN.K1+Math.max(0,nh3))*b1*(1-b1/bmax);
+  const grow2=KIN.mu2*tf*Math.max(0,no2)/(KIN.K2+Math.max(0,no2))*b2*(1-b2/bmax);
+  return [
+    ammoniaProduction(p)-cons1-plantNH3,
+    cons1-cons2,
+    cons2-plantNO3,
+    grow1-KIN.decay*b1,
+    grow2-KIN.decay*b2
+  ];
+}
+function rk4Step(s,p,dt){
+  const add=(a,k,f)=>a.map((v,i)=>v+f*k[i]);
+  const k1=derivatives(s,p),k2=derivatives(add(s,k1,dt/2),p),
+        k3=derivatives(add(s,k2,dt/2),p),k4=derivatives(add(s,k3,dt),p);
+  return s.map((v,i)=>Math.max(0,v+dt/6*(k1[i]+2*k2[i]+2*k3[i]+k4[i])));
+}
+function simulate(params){
+  const p={...DEFAULTS,...params};
+  const dt=0.05,steps=Math.round(p.days/dt);
+  let s=[p.initNH3,p.initNO2,p.initNO3,p.seedB1,p.seedB2];
+  const series=[{t:0,nh3:s[0],no2:s[1],no3:s[2],b1:s[3],b2:s[4]}];
+  let nextWC=p.wcInterval;
+  for(let i=1;i<=steps;i++){
+    s=rk4Step(s,p,dt);
+    const t=i*dt;
+    if(p.wcFraction>0&&t>=nextWC-1e-9){
+      const keep=1-p.wcFraction;
+      s=[s[0]*keep,s[1]*keep,s[2]*keep,s[3],s[4]];
+      nextWC+=p.wcInterval;
+    }
+    if(i%4===0||i===steps)
+      series.push({t,nh3:s[0],no2:s[1],no3:s[2],b1:s[3],b2:s[4]});
+  }
+  return {params:p,series,...summarize(series,p)};
+}
+function summarize(series,p){
+  let peakNH3=0,peakNO2=0,peakNO3=0,tPeakNH3=0,tPeakNO2=0,lastBad=0;
+  for(const r of series){
+    if(r.nh3>peakNH3){peakNH3=r.nh3;tPeakNH3=r.t;}
+    if(r.no2>peakNO2){peakNO2=r.no2;tPeakNO2=r.t;}
+    peakNO3=Math.max(peakNO3,r.no3);
+    if(r.nh3>0.1||r.no2>0.1)lastBad=r.t;
+  }
+  const last=series[series.length-1];
+  const cycled=(last.nh3<=0.1&&last.no2<=0.1);
+  return {peakNH3,peakNO2,peakNO3,tPeakNH3,tPeakNO2,
+    cycleDay:cycled?Math.ceil(lastBad):null,
+    finalNH3:last.nh3,finalNO2:last.no2,finalNO3:last.no3,
+    finalB1:last.b1,finalB2:last.b2,
+    peakFreeNH3:peakNH3*unionizedFraction(p.pH,p.temp)};
+}
+function assessRisk(sum){
+  if(sum.peakFreeNH3>0.05||sum.peakNO2>1)return {level:"danger",label:"危險"};
+  if(sum.peakFreeNH3>0.02||sum.peakNO2>0.25||sum.peakNO3>40)
+    return {level:"caution",label:"注意"};
+  return {level:"ok",label:"安全"};
+}
+
+/* ---------- UI ---------- */
+const state={scenario:"new",params:{...SCENARIOS.new.params},result:null};
+const $=id=>document.getElementById(id);
+const canvas=$("chart");
+function ctx2d(){try{return canvas&&canvas.getContext?canvas.getContext("2d"):null;}catch(e){return null;}}
+
+function draw(result){
+  const ctx=ctx2d(); if(!ctx||!result)return;
+  const W=canvas.width,H=canvas.height;
+  const L=56,R=W-56,T=18,B=H-40,pw=R-L,ph=B-T;
+  const {series,params}=result;
+  const maxT=params.days;
+  const maxL=Math.max(1,result.peakNH3,result.peakNO2)*1.15;
+  const maxR=Math.max(10,result.peakNO3)*1.15;
+  ctx.clearRect(0,0,W,H);
+  ctx.strokeStyle="rgba(255,255,255,0.14)";ctx.fillStyle="#9db4c4";
+  ctx.font="13px system-ui";ctx.lineWidth=1;
+  for(let i=0;i<=4;i++){
+    const y=B-ph*i/4;
+    ctx.beginPath();ctx.moveTo(L,y);ctx.lineTo(R,y);ctx.stroke();
+    ctx.textAlign="right";ctx.fillText((maxL*i/4).toFixed(1),L-6,y+4);
+    ctx.textAlign="left";ctx.fillText((maxR*i/4).toFixed(0),R+6,y+4);
+  }
+  ctx.textAlign="center";
+  const tick=Math.max(1,Math.round(maxT/6));
+  for(let d=0;d<=maxT;d+=tick)ctx.fillText(d+"天",L+pw*d/maxT,H-16);
+  /* threshold lines (left axis): NH3 total approx caution via free-NH3 back-calc, NO2 0.25 */
+  ctx.setLineDash([5,5]);
+  const thr=[["#ff7a6b",0.02/Math.max(1e-6,unionizedFraction(params.pH,params.temp))],
+             ["#ffc94d",0.25]];
+  for(const [color,v] of thr){
+    if(v>maxL)continue;
+    const y=B-ph*v/maxL;
+    ctx.strokeStyle=color;ctx.beginPath();ctx.moveTo(L,y);ctx.lineTo(R,y);ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  const plot=(key,max,color)=>{
+    ctx.strokeStyle=color;ctx.lineWidth=2.5;ctx.beginPath();
+    series.forEach((r,i)=>{
+      const x=L+pw*r.t/maxT,y=B-ph*clamp(r[key]/max,0,1);
+      i===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
+    });
+    ctx.stroke();
+  };
+  plot("no3",maxR,"#5fd08a");
+  plot("nh3",maxL,"#ff7a6b");
+  plot("no2",maxL,"#ffc94d");
+}
+function refresh(){
+  const p=state.params;
+  $("vVolume").textContent=p.volume+" L";
+  $("vFish").textContent=p.fish+" 隻";
+  $("vFeed").textContent=p.feed.toFixed(1)+" g/天";
+  $("vTemp").textContent=p.temp.toFixed(1)+" °C";
+  $("vPH").textContent=p.pH.toFixed(1);
+  $("vPlants").textContent=Math.round(p.plants*100)+"%";
+  $("vWC").textContent=Math.round(p.wcFraction*100)+"%";
+  $("vWCInt").textContent=p.wcInterval>60?"不換水":p.wcInterval+" 天";
+  $("vDays").textContent=p.days+" 天";
+  const r=simulate(p); state.result=r;
+  draw(r);
+  $("stPeakNH3").textContent=r.peakNH3.toFixed(2);
+  $("stPeakNO2").textContent=r.peakNO2.toFixed(2);
+  $("stCycle").textContent=r.cycleDay===null?"未完成":r.cycleDay+" 天";
+  $("stFinalNO3").textContent=r.finalNO3.toFixed(1);
+  $("stFreeNH3").textContent=r.peakFreeNH3.toFixed(3);
+  const risk=assessRisk(r);
+  const el=$("stRisk");el.textContent=risk.label;el.className="v risk "+risk.level;
+  $("stProd").textContent=ammoniaProduction(p).toFixed(2);
+  $("stBact").textContent=r.finalB1.toFixed(2)+" / "+r.finalB2.toFixed(2);
+  return r;
+}
+function syncSliders(){
+  const p=state.params;
+  $("rngVolume").value=p.volume;$("rngFish").value=p.fish;
+  $("rngFeed").value=p.feed;$("rngTemp").value=p.temp;$("rngPH").value=p.pH;
+  $("rngPlants").value=p.plants*100;$("rngWC").value=p.wcFraction*100;
+  $("rngWCInt").value=Math.min(61,p.wcInterval);$("rngDays").value=p.days;
+}
+function setScenario(name){
+  state.scenario=name;
+  state.params={...SCENARIOS[name].params};
+  for(const [id,key] of [["scNew","new"],["scEstablished","established"],
+      ["scOverstocked","overstocked"],["scMissed","missed"]])
+    $(id).setAttribute("aria-pressed",key===name?"true":"false");
+  $("status").textContent=SCENARIOS[name].label;
+  syncSliders();refresh();
+}
+for(const [id,key] of [["scNew","new"],["scEstablished","established"],
+    ["scOverstocked","overstocked"],["scMissed","missed"]])
+  $(id).addEventListener("click",()=>setScenario(key));
+const bind=(id,fn)=>$(id).addEventListener("input",e=>{fn(+e.target.value);refresh();});
+bind("rngVolume",v=>state.params.volume=v);
+bind("rngFish",v=>state.params.fish=v);
+bind("rngFeed",v=>state.params.feed=v);
+bind("rngTemp",v=>state.params.temp=v);
+bind("rngPH",v=>state.params.pH=v);
+bind("rngPlants",v=>state.params.plants=v/100);
+bind("rngWC",v=>state.params.wcFraction=v/100);
+bind("rngWCInt",v=>state.params.wcInterval=v>60?999:v);
+bind("rngDays",v=>state.params.days=v);
+setScenario("new");
+
+window.__app={DEFAULTS,SCENARIOS,KIN,ammoniaProduction,tempFactor,phFactor,
+  unionizedFraction,derivatives,simulate,summarize,assessRisk,state,setScenario,refresh};
+</script>
+</body>
+</html>
